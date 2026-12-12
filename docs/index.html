@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="lt">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kas jau patikrinta Lean</title>
+<style>
+  :root { color-scheme: light; --ink: #1c1917; --muted: #57534e; --line: #e7e5e4; --bg: #fafaf9;
+    --hits: #3f6212; --fault: #9f1239; --repealed: #a16207; --card: #fff; }
+  body { margin: 0; font: 16px/1.45 "Iowan Old Style", Palatino, Georgia, serif; color: var(--ink); background: var(--bg); }
+  main { max-width: 920px; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+  h1 { font-size: 1.75rem; font-weight: 600; margin: 0 0 .25rem; }
+  h2 { font-size: 1.15rem; margin: 2rem 0 .75rem; }
+  p, li { margin: .4rem 0; }
+  .muted { color: var(--muted); }
+  a { color: #1d4ed8; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 1rem 1.1rem; margin: 1rem 0; }
+  .fault-card { border-color: #fecdd3; background: #fff1f2; }
+  .row { display: flex; flex-wrap: wrap; gap: .5rem; margin: .75rem 0; }
+  button { font: inherit; background: #fff; border: 1px solid var(--line); border-radius: 999px; padding: .3rem .8rem; cursor: pointer; }
+  button[aria-pressed="true"] { border-color: var(--ink); }
+  table { width: 100%; border-collapse: collapse; font-size: .95rem; }
+  th, td { text-align: left; vertical-align: top; padding: .45rem .4rem; border-bottom: 1px solid var(--line); }
+  th { font-weight: 600; color: var(--muted); font-size: .8rem; }
+  .tag { font-variant: small-caps; letter-spacing: .03em; font-size: .78rem; }
+  .hits { color: var(--hits); } .fault { color: var(--fault); } .repealed { color: var(--repealed); }
+  svg { width: 100%; height: auto; background: #fff; border: 1px solid var(--line); border-radius: 8px; }
+  #err { color: var(--fault); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Kas jau patikrinta Lean</h1>
+  <p class="muted">Briaunos skaitomos tik iš <code>verified.json</code>. Tai nėra oficialus tekstas. Oficialus šaltinis yra e-tar.lt.</p>
+  <p id="err" hidden></p>
+  <div id="app"></div>
+</main>
+<script>
+const STATUS = { hits: "pasiekia", fault: "gedimas", repealed: "negalioja" };
+const COLOR = { hits: "#3f6212", fault: "#9f1239", repealed: "#a16207" };
+
+function articleOf(site) {
+  const m = String(site).match(/straipsnis\s+([0-9]+)/);
+  return m ? m[1] : "";
+}
+
+function targetLabel(edge) {
+  const box = edge.w.map(([k, n]) => k + " " + n).join(", ");
+  const here = edge.kind + " " + edge.nr;
+  return box ? box + " → " + here : here;
+}
+
+function endpoint(edge, side) {
+  if (side === "source") return "str. " + articleOf(edge.site);
+  if (edge.kind === "straipsnis") return "str. " + edge.nr;
+  if (edge.kind === "skirsnis") return "skirsnis " + edge.nr;
+  const art = (edge.w.find(([k]) => k === "straipsnis") || [])[1];
+  if (edge.kind === "dalis") return "str. " + art + " d. " + edge.nr;
+  if (edge.kind === "punktas") return "str. " + art + " pkt. " + edge.nr;
+  return targetLabel(edge);
+}
+
+function draw(data) {
+  const app = document.getElementById("app");
+  const picture = new Set(data.picture || data.verified || []);
+  const acts = (data.acts || []).filter(a => picture.has(a.id));
+  app.replaceChildren();
+  for (const act of acts) {
+    const edges = act.edges || [];
+    const counts = act.counts || {};
+    const head = document.createElement("section");
+    head.innerHTML = `<h2></h2><p class="muted"></p><p></p>`;
+    head.querySelector("h2").textContent = act.pavadinimas;
+    head.querySelector("p").textContent = "Suvestinė nuo " + act.galioja_nuo + " · TAR " + act.tar + " · " +
+      (counts.skirsnis || 0) + " skirsniai, " + (counts.straipsnis || 0) + " straipsniai, " +
+      (counts.dalis || 0) + " dalys, " + (counts.punktas || 0) + " punktai · " + edges.length + " vidinės nuorodos";
+    const link = document.createElement("a");
+    link.href = act.nuoroda;
+    link.textContent = "e-tar.lt";
+    head.lastElementChild.append(link);
+    app.append(head);
+
+    const faults = edges.filter(e => e.status === "fault");
+    if (faults.length) {
+      const card = document.createElement("div");
+      card.className = "card fault-card";
+      const title = document.createElement("strong");
+      title.textContent = faults.length === 1 ? "Vienas gedimas, kurį įrodo branduolys" : faults.length + " gedimai, kuriuos įrodo branduolys";
+      card.append(title);
+      for (const e of faults) {
+        const p = document.createElement("p");
+        p.textContent = e.site + " cituoja „" + e.text + "“. Taikinys (" + targetLabel(e) + ") medyje nėra.";
+        card.append(p);
+      }
+      app.append(card);
+    }
+
+    const asked = new URLSearchParams(location.search).get("status");
+    let filter = ["all", "fault", "repealed", "hits"].includes(asked) ? asked : "all";
+    const buttons = document.createElement("div");
+    buttons.className = "row";
+    const svgHost = document.createElement("div");
+    const tableHost = document.createElement("div");
+    app.append(buttons, svgHost, tableHost);
+    for (const [id, label] of [["all", "visos"], ["fault", "gedimai"], ["repealed", "negalioja"], ["hits", "pasiekia"]]) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.dataset.status = id;
+      b.textContent = label;
+      b.setAttribute("aria-pressed", id === filter ? "true" : "false");
+      b.addEventListener("click", () => {
+        filter = id;
+        const url = new URL(location.href);
+        if (id === "all") url.searchParams.delete("status"); else url.searchParams.set("status", id);
+        history.replaceState(null, "", url);
+        paint();
+      });
+      buttons.append(b);
+    }
+
+    function shown() { return filter === "all" ? edges : edges.filter(e => e.status === filter); }
+
+    function paint() {
+      for (const b of buttons.children) b.setAttribute("aria-pressed", b.dataset.status === filter ? "true" : "false");
+      const list = shown();
+      const sources = new Set(list.map(e => endpoint(e, "source")));
+      const targets = new Set(list.map(e => endpoint(e, "target")));
+      const names = [];
+      const seen = new Set();
+      for (const e of list) for (const name of [endpoint(e, "source"), endpoint(e, "target")]) {
+        if (!seen.has(name)) { seen.add(name); names.push(name); }
+      }
+      const yOf = new Map(names.map((n, i) => [n, 28 + i * 36]));
+      const h = Math.max(80, 36 + names.length * 36);
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("viewBox", "0 0 880 " + h);
+      svg.setAttribute("role", "img");
+      svg.setAttribute("aria-label", "Konstitucijos vidinės nuorodos");
+      for (const e of list) {
+        const y1 = yOf.get(endpoint(e, "source"));
+        const y2 = yOf.get(endpoint(e, "target"));
+        const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        path.setAttribute("d", "M220 " + y1 + " C 380 " + y1 + ", 500 " + y2 + ", 660 " + y2);
+        path.setAttribute("fill", "none");
+        const fromCss = getComputedStyle(document.documentElement).getPropertyValue("--" + e.status).trim();
+        path.setAttribute("stroke", fromCss || COLOR[e.status]);
+        path.setAttribute("stroke-width", e.status === "fault" ? "2.5" : "1.25");
+        svg.append(path);
+      }
+      for (const name of names) {
+        const y = yOf.get(name);
+        const places = [];
+        if (sources.has(name)) places.push([210, "end"]);
+        if (targets.has(name)) places.push([670, "start"]);
+        for (const [x, anchor] of places) {
+          const t = document.createElementNS("http://www.w3.org/2000/svg", "text");
+          t.setAttribute("x", x);
+          t.setAttribute("y", y + 4);
+          t.setAttribute("text-anchor", anchor);
+          t.setAttribute("font-size", "13");
+          t.setAttribute("font-family", "Georgia, serif");
+          t.textContent = name;
+          svg.append(t);
+        }
+      }
+      svgHost.replaceChildren(svg);
+
+      const table = document.createElement("table");
+      const thead = document.createElement("thead");
+      thead.innerHTML = "<tr><th>Būsena</th><th>Iš</th><th>Į</th><th>Citata</th></tr>";
+      const tb = document.createElement("tbody");
+      const order = { fault: 0, repealed: 1, hits: 2 };
+      for (const e of [...list].sort((a, b) => order[a.status] - order[b.status] || articleOf(a.site) - articleOf(b.site))) {
+        const tr = document.createElement("tr");
+        const st = document.createElement("td");
+        st.className = "tag " + e.status;
+        st.textContent = STATUS[e.status] || e.status;
+        const from = document.createElement("td");
+        from.textContent = e.site;
+        const to = document.createElement("td");
+        to.textContent = targetLabel(e);
+        const quote = document.createElement("td");
+        quote.textContent = e.text;
+        tr.append(st, from, to, quote);
+        tb.append(tr);
+      }
+      table.append(thead, tb);
+      tableHost.replaceChildren(table);
+    }
+    paint();
+  }
+}
+
+fetch("verified.json").then(r => {
+  if (!r.ok) throw new Error("verified.json " + r.status);
+  return r.json();
+}).then(draw).catch(err => {
+  const p = document.getElementById("err");
+  p.hidden = false;
+  p.textContent = "Nepavyko perskaityti verified.json (" + err.message + "). Atidarykite šį aplanką per vietinį serverį, pavyzdžiui: python3 -m http.server";
+});
+</script>
+</body>
+</html>
